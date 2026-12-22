@@ -15,7 +15,7 @@ https://mofmofbot.chikuwasan271.workers.dev/slack
 - 親メッセージへの「匿名で返信する」ボタン追加
 - モーダルから同じスレッドへの匿名返信
 - 投稿者情報を公開メッセージへ含めず、永続保存もしない
-- 新しい公開チャンネルのリンクと作成日時を、指定したチャンネルへ `mofmofbot` 名義で通知
+- 新しい公開チャンネルのリンクを、指定したチャンネルへ `mofmofbot` 名義で通知
 - Slack 署名とタイムスタンプによるリクエスト検証
 - Slack API の処理を `ctx.waitUntil()` でバックグラウンド実行し、Slack へ速やかに応答
 
@@ -94,7 +94,12 @@ Bot Token Scopes:
 
 ## 公開チャンネルの作成通知を有効にする
 
-通知先はワークスペース内の1チャンネルです。通知にはチャンネル名のリンクと、Slack から取得できた場合は作成日時を表示します。作成者の名前や ID は含めません。
+通知先はワークスペース内の1チャンネルです。通知は次の2行で、2行目のチャンネル名から新しいチャンネルを開けます。
+
+```text
+【新規作成チャンネル】
+#チャンネル名
+```
 
 1. 通知先のチャンネル詳細からチャンネル ID をコピーします。通知先が非公開の場合は、先に `mofmofbot` を招待してください。
 2. Cloudflare の Workers & Pages → mofmofbot → Settings → [Variables and Secrets](https://developers.cloudflare.com/workers/configuration/environment-variables/) で、テキスト変数 `CHANNEL_CREATED_NOTIFY_ID` にその ID（例 `C0123456789`）を設定します。未設定の場合は通知だけが無効になり、`/anon` は引き続き使えます。

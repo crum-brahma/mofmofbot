@@ -562,14 +562,13 @@ test("Events API verifies signatures before answering a challenge or dispatching
   assert.equal(calls.length, 0);
 });
 
-test("channel_created promptly posts a channel link and creation time as the bot", async () => {
+test("channel_created posts only the heading and channel link on separate lines", async () => {
   const request = eventRequest(channelCreated("EvNew"));
   const call = await checkImmediateAck(request, NOTIFY_ENV);
   assert.equal(call.url, "https://slack.com/api/chat.postMessage");
   const post = requestBody(call);
   assert.equal(post.channel, NOTIFY_ENV.CHANNEL_CREATED_NOTIFY_ID);
-  assert.match(post.text, /<#CNEW123>/);
-  assert.match(post.text, /<!date\^1734865200\^/);
+  assert.equal(post.text, "【新規作成チャンネル】\n<#CNEW123>");
   assert.equal(post.username, undefined);
   assert.equal(post.icon_emoji, undefined);
   assert.doesNotMatch(call.init.body, /U_PRIVATE_CREATOR/);
@@ -625,7 +624,6 @@ test("channel_created suppresses repeat deliveries but allows a retry after fail
   }
   assert.equal(calls.length, 2);
   assert.equal(calls[1].url, "https://slack.com/api/chat.postMessage");
-  assert.match(requestBody(calls[1]).text, /<#CNEW123>/);
-  assert.doesNotMatch(requestBody(calls[1]).text, /<!date/);
+  assert.equal(requestBody(calls[1]).text, "【新規作成チャンネル】\n<#CNEW123>");
   assert.doesNotMatch(warnings.join(" "), /U_PRIVATE_CREATOR|CNEW123|EvRetry/);
 });

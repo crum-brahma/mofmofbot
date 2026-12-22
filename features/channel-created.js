@@ -4,16 +4,6 @@ import { isConversationId, ok, postMessage, runTask } from "../utils/slack.js";
 const recentEventIds = new Set();
 const MAX_RECENT_EVENTS = 128;
 
-function notificationText({ id, created }) {
-  // Slack が ID を現在のチャンネル名とリンクに変換する。
-  const text = `新しい公開チャンネル <#${id}> が作成されました。`;
-  if (!Number.isSafeInteger(created) || created <= 0) return text;
-
-  const date = new Date(created * 1000);
-  if (Number.isNaN(date.getTime())) return text;
-  return `${text}\n作成日時　<!date^${created}^{date_num} {time}|${date.toUTCString()}>`;
-}
-
 function handleChannelCreated({ event, event_id: eventId }, env, ctx) {
   const { channel } = event;
   if (
@@ -46,7 +36,7 @@ function handleChannelCreated({ event, event_id: eventId }, env, ctx) {
     try {
       await postMessage(env, {
         channel: destination,
-        text: notificationText(channel),
+        text: `【新規作成チャンネル】\n<#${channel.id}>`,
         unfurl_links: false,
         unfurl_media: false,
       });
