@@ -1,6 +1,6 @@
 # mofmofbot
 
-Cloudflare Workers で動作する多機能 Slack Bot です。現在は、チャンネルへの匿名投稿と、投稿に付けたボタンからスレッドへ匿名返信する機能を提供しています。
+Cloudflare Workers で動作する Slack Bot です。匿名投稿・匿名返信と、公開チャンネルの作成通知に対応しています。
 
 本番 Worker のエンドポイントは次の URL です。
 
@@ -15,6 +15,7 @@ https://mofmofbot.chikuwasan271.workers.dev/slack
 - 親メッセージへの「匿名で返信する」ボタン追加
 - モーダルから同じスレッドへの匿名返信
 - 投稿者情報を公開メッセージへ含めず、永続保存もしない
+- 新しい公開チャンネルのリンクと作成日時を、指定したチャンネルへ `mofmofbot` 名義で通知
 - Slack 署名とタイムスタンプによるリクエスト検証
 - Slack API の処理を `ctx.waitUntil()` でバックグラウンド実行し、Slack へ速やかに応答
 
@@ -26,7 +27,8 @@ https://mofmofbot.chikuwasan271.workers.dev/slack
 mofmofbot/
 ├── worker.js          # HTTP受付、署名検証の呼び出し、処理の振り分け
 ├── features/
-│   └── anon.js        # 匿名投稿・匿名返信機能
+│   ├── anon.js        # 匿名投稿・匿名返信機能
+│   └── channel-created.js  # 公開チャンネルの作成通知
 ├── utils/
 │   ├── slack.js       # Slack API、エラー通知、バックグラウンド処理
 │   └── verify.js      # Slack署名とタイムスタンプの検証
@@ -86,8 +88,20 @@ Bot Token Scopes:
 - `chat:write.public`
 - `chat:write.customize`
 - `commands`
+- `channels:read`（公開チャンネルの作成通知を使う場合）
 
 スラッシュコマンドとして `/anon` を登録してください。
+
+## 公開チャンネルの作成通知を有効にする
+
+通知先はワークスペース内の1チャンネルです。通知にはチャンネル名のリンクと、Slack から取得できた場合は作成日時を表示します。作成者の名前や ID は含めません。
+
+1. 通知先のチャンネル詳細からチャンネル ID をコピーします。通知先が非公開の場合は、先に `mofmofbot` を招待してください。
+2. Cloudflare の Workers & Pages → mofmofbot → Settings → [Variables and Secrets](https://developers.cloudflare.com/workers/configuration/environment-variables/) で、テキスト変数 `CHANNEL_CREATED_NOTIFY_ID` にその ID（例 `C0123456789`）を設定します。未設定の場合は通知だけが無効になり、`/anon` は引き続き使えます。
+3. この変更のデプロイ後、Slack アプリの Event Subscriptions で Enable Events をオンにし、Request URL に冒頭の `/slack` の URL を指定します。Worker は署名を検証し、Slack の [URL 確認](https://docs.slack.dev/reference/events/url_verification/)に応答します。
+4. Subscribe to bot events に [`channel_created`](https://docs.slack.dev/reference/events/channel_created/) を追加して保存し、Bot Token Scopes に `channels:read` があることを確認します。権限を追加した場合はアプリをワークスペースに再インストールします。
+
+Slack からイベントを受け取ると、Worker はすぐに応答し、通知をバックグラウンドで送信します。同じ Worker インスタンスでは直近128件のイベント ID を使って再送による重複を抑えます。別のインスタンスに届いた再送では通知が重複することがあります。送信に失敗した場合、Bot 自身は自動再試行しません。
 
 ## ローカル開発とテスト
 
@@ -108,6 +122,7 @@ npm test
 - `/anon` による投稿と複数チャンネルの指定
 - 匿名表示名、アイコン、返信ボタン
 - モーダルの表示とスレッドへの匿名返信
+- Events API の URL 確認、指定先への作成通知、非公開チャンネルの除外、再送時の重複抑制
 - 正しい Slack 署名の受理と、不正署名・古いタイムスタンプの拒否
 - 必須環境変数不足時の `503` 応答
 - Slack API エラー時の安全な通知処理

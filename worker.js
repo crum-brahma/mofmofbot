@@ -1,10 +1,11 @@
 import { anonFeature } from "./features/anon.js";
+import { channelCreatedFeature } from "./features/channel-created.js";
 import { ephemeral, ok } from "./utils/slack.js";
 import { verifySlack } from "./utils/verify.js";
 
 const BOT_NAME = "mofmofbot";
 const REQUIRED_ENV = ["SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET"];
-const features = [anonFeature];
+const features = [anonFeature, channelCreatedFeature];
 
 function collectHandlers(type) {
   const handlers = new Map();
@@ -25,6 +26,36 @@ function collectHandlers(type) {
 const commandHandlers = collectHandlers("commands");
 const actionHandlers = collectHandlers("actions");
 const viewHandlers = collectHandlers("views");
+const eventHandlers = collectHandlers("events");
+
+const badRequest = () => new Response("Bad request", { status: 400 });
+
+function parsePayload(json) {
+  try {
+    const payload = JSON.parse(json);
+    return payload && typeof payload === "object" && !Array.isArray(payload)
+      ? payload
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function handleEvent(payload, env, ctx) {
+  if (typeof payload?.type !== "string") return badRequest();
+
+  if (payload.type === "url_verification") {
+    return typeof payload.challenge === "string" && payload.challenge
+      ? new Response(payload.challenge)
+      : badRequest();
+  }
+
+  if (payload.type !== "event_callback") return ok();
+  if (typeof payload.event?.type !== "string") return badRequest();
+
+  const handler = eventHandlers.get(payload.event.type);
+  return handler ? handler(payload, env, ctx) : ok();
+}
 
 export default {
   async fetch(request, env, ctx) {
@@ -64,6 +95,11 @@ export default {
       return new Response("Unauthorized", { status: 401 });
     }
 
+    const contentType = request.headers.get("Content-Type") ?? "";
+    if (contentType.split(";")[0].trim().toLowerCase() === "application/json") {
+      return handleEvent(parsePayload(rawBody), env, ctx);
+    }
+
     const form = new URLSearchParams(rawBody);
     const command = form.get("command");
 
@@ -74,17 +110,8 @@ export default {
         : ephemeral("未対応のコマンドです。");
     }
 
-    let payload;
-
-    try {
-      payload = JSON.parse(form.get("payload") || "null");
-    } catch {
-      return new Response("Bad request", { status: 400 });
-    }
-
-    if (!payload || typeof payload !== "object") {
-      return new Response("Bad request", { status: 400 });
-    }
+    const payload = parsePayload(form.get("payload"));
+    if (!payload) return badRequest();
 
     if (payload.type === "block_actions") {
       const handler = actionHandlers.get(

@@ -12,7 +12,7 @@
 
 ## ファイルの責務
 
-- `worker.js`: Cloudflare Workers のエントリーポイント。HTTP リクエスト受付、設定確認、Slack 署名検証の呼び出し、コマンド・アクション・ビューの振り分けだけを担当する。
+- `worker.js`: Cloudflare Workers のエントリーポイント。HTTP リクエスト受付、設定確認、Slack 署名検証の呼び出し、Events API の URL 確認、コマンド・アクション・ビュー・イベントの振り分けを担当する。
 - `features/*.js`: 機能固有の定数、入力検証、Slack UI、ハンドラーを置く。原則として1機能につき1ファイルとする。
 - `utils/slack.js`: Slack Web API、共通メッセージ、エラー通知、`ctx.waitUntil()` を使うバックグラウンド処理を担当する。
 - `utils/verify.js`: Slack Signing Secret を使う HMAC-SHA256 署名検証と、リプレイ攻撃を防ぐタイムスタンプ検証を担当する。

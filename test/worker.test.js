@@ -10,6 +10,7 @@ const ENV = {
   SLACK_BOT_TOKEN: BOT_TOKEN,
   SLACK_SIGNING_SECRET: SIGNING_SECRET,
 };
+const NOTIFY_ENV = { ...ENV, CHANNEL_CREATED_NOTIFY_ID: "CNOTIFY" };
 
 const originalFetch = globalThis.fetch;
 const originalWarn = console.warn;
@@ -70,7 +71,7 @@ function slackRequest(body, options = {}) {
         options.secret ?? SIGNING_SECRET,
       );
   const headers = {
-    "Content-Type": "application/x-www-form-urlencoded",
+    "Content-Type": options.contentType ?? "application/x-www-form-urlencoded",
   };
 
   if (timestamp !== null) {
@@ -107,14 +108,14 @@ function requestBody(call) {
   return JSON.parse(call.init.body);
 }
 
-test("/anon posts anonymously to the channel that invoked it", async () => {
-  for (const channel of ["C123ABC", "G456DEF"]) {
+test("/anon posts anonymously to the invoking channel even with notifications enabled", async () => {
+  for (const [channel, env] of [["C123ABC", ENV], ["G456DEF", NOTIFY_ENV]]) {
     const calls = installFetch();
     const ctx = createContext();
     const text = "hello <team> & everyone";
     const body = commandBody({ channel_id: channel, text });
 
-    const response = await worker.fetch(slackRequest(body), ENV, ctx);
+    const response = await worker.fetch(slackRequest(body), env, ctx);
     assert.equal(response.status, 200);
     assert.equal(ctx.tasks.length, 1);
     await ctx.drain();
@@ -477,15 +478,14 @@ test("invalid response URLs fall back to a private Slack API notification", asyn
   );
 });
 
-test("Slack receives an immediate acknowledgement while API work remains pending", async () => {
+async function checkImmediateAck(request, env) {
   let resolveSlack;
   const pendingSlack = new Promise((resolve) => {
     resolveSlack = resolve;
   });
-  globalThis.fetch = () => pendingSlack;
+  const calls = installFetch(() => pendingSlack);
   const ctx = createContext();
-  const body = commandBody({ text: "respond quickly" });
-  const workerResponse = worker.fetch(slackRequest(body), ENV, ctx);
+  const workerResponse = worker.fetch(request, env, ctx);
 
   let timer;
   const winner = await Promise.race([
@@ -505,4 +505,127 @@ test("Slack receives an immediate acknowledgement while API work remains pending
   assert.equal(winner.response.status, 200);
   assert.equal(ctx.tasks.length, 1);
   await ctx.drain();
+  assert.equal(calls.length, 1);
+  return calls[0];
+}
+
+test("Slack receives an immediate acknowledgement while API work remains pending", async () => {
+  await checkImmediateAck(slackRequest(commandBody()), ENV);
+});
+
+function eventRequest(payload, options = {}) {
+  return slackRequest(JSON.stringify(payload), {
+    contentType: "application/json; charset=utf-8",
+    ...options,
+  });
+}
+
+function channelCreated(eventId, channel = {}) {
+  return {
+    type: "event_callback",
+    event_id: eventId,
+    event: {
+      type: "channel_created",
+      channel: {
+        id: "CNEW123",
+        name: "new-project",
+        creator: "U_PRIVATE_CREATOR",
+        created: 1734865200,
+        ...channel,
+      },
+    },
+  };
+}
+
+test("Events API verifies signatures before answering a challenge or dispatching", async () => {
+  const calls = installFetch();
+  const ctx = createContext();
+  const challenge = { type: "url_verification", challenge: "verify-this" };
+  const response = await worker.fetch(eventRequest(challenge), ENV, ctx);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), challenge.challenge);
+
+  for (const payload of [challenge, channelCreated("EvInvalidSignature")]) {
+    const request = eventRequest(payload, { signature: null });
+    const rejected = await worker.fetch(request, NOTIFY_ENV, ctx);
+    assert.equal(rejected.status, 401);
+  }
+  for (const request of [
+    slackRequest("{", { contentType: "application/json" }),
+    eventRequest({ type: "url_verification" }),
+    eventRequest({ type: "event_callback" }),
+  ]) {
+    const rejected = await worker.fetch(request, NOTIFY_ENV, ctx);
+    assert.equal(rejected.status, 400);
+  }
+  assert.equal(ctx.tasks.length, 0);
+  assert.equal(calls.length, 0);
+});
+
+test("channel_created promptly posts a channel link and creation time as the bot", async () => {
+  const request = eventRequest(channelCreated("EvNew"));
+  const call = await checkImmediateAck(request, NOTIFY_ENV);
+  assert.equal(call.url, "https://slack.com/api/chat.postMessage");
+  const post = requestBody(call);
+  assert.equal(post.channel, NOTIFY_ENV.CHANNEL_CREATED_NOTIFY_ID);
+  assert.match(post.text, /<#CNEW123>/);
+  assert.match(post.text, /<!date\^1734865200\^/);
+  assert.equal(post.username, undefined);
+  assert.equal(post.icon_emoji, undefined);
+  assert.doesNotMatch(call.init.body, /U_PRIVATE_CREATOR/);
+});
+
+test("channel notifications skip private channels, invalid IDs and unrelated events", async () => {
+  const calls = installFetch();
+  const ctx = createContext();
+  for (const payload of [
+    channelCreated("EvPrivate", { is_private: true }),
+    channelCreated("EvGroup", { id: "GPRIVATE" }),
+    channelCreated("EvDM", { id: "DDIRECT" }),
+    channelCreated("EvInvalid", { id: "CNEW><!here" }),
+    { type: "event_callback", event: { type: "channel_created" } },
+    { type: "event_callback", event: { type: "channel_rename" } },
+  ]) {
+    const response = await worker.fetch(eventRequest(payload), NOTIFY_ENV, ctx);
+    assert.equal(response.status, 200);
+  }
+  assert.equal(ctx.tasks.length, 0);
+  assert.equal(calls.length, 0);
+});
+
+test("missing or invalid notification destinations never redirect messages", async () => {
+  console.warn = () => {};
+  const calls = installFetch();
+  const ctx = createContext();
+  for (const destination of [undefined, "#general", "DDIRECT"]) {
+    const env = { ...ENV, CHANNEL_CREATED_NOTIFY_ID: destination };
+    const request = eventRequest(channelCreated("EvNoDestination"));
+    const response = await worker.fetch(request, env, ctx);
+    assert.equal(response.status, 200);
+  }
+  assert.equal(ctx.tasks.length, 0);
+  assert.equal(calls.length, 0);
+});
+
+test("channel_created suppresses repeat deliveries but allows a retry after failure", async () => {
+  const warnings = [];
+  console.warn = (...args) => warnings.push(args.join(" "));
+  const calls = installFetch((_, index) =>
+    index === 0
+      ? jsonResponse({ ok: false, error: "not_in_channel" })
+      : jsonResponse({ ok: true })
+  );
+  const payload = channelCreated("EvRetry", { created: undefined });
+  for (const expectedTasks of [1, 1, 0]) {
+    const ctx = createContext();
+    const response = await worker.fetch(eventRequest(payload), NOTIFY_ENV, ctx);
+    assert.equal(response.status, 200);
+    assert.equal(ctx.tasks.length, expectedTasks);
+    await ctx.drain();
+  }
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, "https://slack.com/api/chat.postMessage");
+  assert.match(requestBody(calls[1]).text, /<#CNEW123>/);
+  assert.doesNotMatch(requestBody(calls[1]).text, /<!date/);
+  assert.doesNotMatch(warnings.join(" "), /U_PRIVATE_CREATOR|CNEW123|EvRetry/);
 });
