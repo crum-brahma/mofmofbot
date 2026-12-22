@@ -1,0 +1,15 @@
+node_modules/
+.wrangler/
+
+# Local environment variables and Cloudflare secrets
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+
+# Logs and local editor/OS files
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
