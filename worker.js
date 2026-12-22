@@ -444,15 +444,20 @@ export default {
       });
     }
 
-    // 環境変数の確認
-    if (
-      !env.SLACK_BOT_TOKEN ||
-      !env.SLACK_SIGNING_SECRET
-    ) {
-      return new Response("Configuration missing", {
-        status: 503
-      });
-    }
+ 
+const missing = [
+  "SLACK_BOT_TOKEN",
+  "SLACK_SIGNING_SECRET"
+].filter(name => !env[name]);
+
+if (missing.length > 0) {
+  console.warn("Missing variables:", missing.join(", "));
+
+  return new Response("Configuration missing", {
+    status: 503
+  });
+}
+
 
     const rawBody = await request.text();
 
