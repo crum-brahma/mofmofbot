@@ -56,7 +56,6 @@ const ERROR_MESSAGES = new Map([
   ],
   ["not_in_channel", `mofmofbot がチャンネルに参加していません。${INVITE_BOT}`],
   ["is_archived", "アーカイブされたチャンネルには投稿できません。"],
-  ["user_not_in_channel", "通知先のユーザーがチャンネルに参加していません。"],
   [
     "restricted_action",
     "ワークスペースの設定により、Bot はこのチャンネルへ投稿できません。",

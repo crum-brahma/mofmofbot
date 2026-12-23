@@ -96,52 +96,25 @@ async function sendToResponseUrl(responseUrl, text) {
   }
 }
 
-export async function notifyFailure(
-  env,
-  channel,
-  userId,
-  responseUrl,
-  error
-) {
-  const text = formatErrorNotice(error);
+// 投稿者のユーザー ID を使わないよう、エラー通知は Slack が発行した response_url だけに送る。
+export async function notifyFailure(responseUrl, error) {
+  if (!responseUrl) return;
 
-  if (responseUrl) {
-    try {
-      await sendToResponseUrl(responseUrl, text);
-      return;
-    } catch (notifyError) {
-      // response_url が利用できない場合は非公開メッセージで通知する
-      logError("Failure notice via response_url failed", notifyError);
-    }
-  }
-
-  if (isConversationId(channel) && userId) {
-    try {
-      await slackApi(env, "chat.postEphemeral", {
-        channel,
-        user: userId,
-        text,
-      });
-    } catch (notifyError) {
-      logError("Failure notice failed", notifyError);
-    }
+  try {
+    await sendToResponseUrl(responseUrl, formatErrorNotice(error));
+  } catch (notifyError) {
+    logError("Failure notice failed", notifyError);
   }
 }
 
-export function runTask(ctx, env, context, task) {
+export function runTask(ctx, task, { responseUrl } = {}) {
   ctx.waitUntil(
     (async () => {
       try {
         await task();
       } catch (error) {
         const botError = logError("Bot operation failed", error);
-        await notifyFailure(
-          env,
-          context.channel,
-          context.userId,
-          context.responseUrl,
-          botError
-        );
+        await notifyFailure(responseUrl, botError);
       }
     })()
   );

@@ -94,22 +94,25 @@ test("runTask logs unexpected exceptions and notifies the requester", async () =
 
   runTask(
     ctx,
-    { SLACK_BOT_TOKEN: "test-bot-token" },
-    { channel: "C123ABC", userId: "U_PRIVATE_AUTHOR" },
     () => {
       throw new RangeError("secret detail");
     },
+    { responseUrl: "https://hooks.slack.com/actions/test-response" },
   );
+  // response_url がない場合は通知せず、ログだけを出力する
+  runTask(ctx, () => {
+    throw new RangeError("secret detail");
+  });
   await Promise.all(tasks);
 
-  assert.deepEqual(warnings, [
-    "Bot operation failed [unknown_error] 予期しないエラーが発生しました。時間をおいて再度お試しください。 (error=RangeError)",
-  ]);
+  const unknownLog =
+    "Bot operation failed [unknown_error] 予期しないエラーが発生しました。時間をおいて再度お試しください。 (error=RangeError)";
+  assert.deepEqual(warnings, [unknownLog, unknownLog]);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, "https://slack.com/api/chat.postEphemeral");
+  assert.equal(calls[0].url, "https://hooks.slack.com/actions/test-response");
   assert.equal(
     calls[0].body.text,
     "処理に失敗しました。予期しないエラーが発生しました。時間をおいて再度お試しください。（エラーコード: unknown_error）",
   );
-  assert.doesNotMatch(warnings.join("\n"), /secret detail|U_PRIVATE_AUTHOR/);
+  assert.doesNotMatch(warnings.join("\n"), /secret detail/);
 });

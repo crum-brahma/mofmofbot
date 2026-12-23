@@ -32,7 +32,7 @@ function handleChannelCreated({ event, event_id: eventId }, env, ctx) {
     }
   }
 
-  runTask(ctx, env, { channel: destination }, async () => {
+  runTask(ctx, async () => {
     try {
       await postMessage(env, {
         channel: destination,
