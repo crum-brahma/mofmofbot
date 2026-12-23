@@ -78,16 +78,9 @@ function handleAnonCommand(form, env, ctx) {
     );
   }
 
-  runTask(
-    ctx,
-    env,
-    {
-      channel,
-      userId: form.get("user_id"),
-      responseUrl: form.get("response_url"),
-    },
-    () => postAnonymous(env, channel, text)
-  );
+  runTask(ctx, () => postAnonymous(env, channel, text), {
+    responseUrl: form.get("response_url"),
+  });
 
   return ok();
 }
@@ -108,21 +101,22 @@ function handleAnonReplyAction(payload, env, ctx) {
     return ok();
   }
 
+  const responseUrl = payload.response_url;
+
   runTask(
     ctx,
-    env,
-    {
-      channel,
-      userId: payload.user?.id,
-      responseUrl: payload.response_url,
-    },
     () =>
       slackApi(env, "views.open", {
         trigger_id: payload.trigger_id,
         view: {
           type: "modal",
           callback_id: REPLY_CALLBACK,
-          private_metadata: JSON.stringify({ channel, threadTs }),
+          // モーダル送信には response_url が付かないため、エラー通知用にボタンのものを引き継ぐ
+          private_metadata: JSON.stringify({
+            channel,
+            threadTs,
+            responseUrl,
+          }),
           title: plain("匿名で返信する"),
           submit: plain("送信"),
           close: plain("キャンセル"),
@@ -140,7 +134,8 @@ function handleAnonReplyAction(payload, env, ctx) {
             },
           ],
         },
-      })
+      }),
+    { responseUrl }
   );
 
   return ok();
@@ -184,12 +179,8 @@ function handleAnonReplySubmission(payload, env, ctx) {
 
   runTask(
     ctx,
-    env,
-    {
-      channel: metadata.channel,
-      userId: payload.user?.id,
-    },
-    () => postAnonymous(env, metadata.channel, text, metadata.threadTs)
+    () => postAnonymous(env, metadata.channel, text, metadata.threadTs),
+    { responseUrl: metadata.responseUrl }
   );
 
   return ok();

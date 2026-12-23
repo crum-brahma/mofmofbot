@@ -1,5 +1,6 @@
 import { anonFeature } from "./features/anon.js";
 import { channelCreatedFeature } from "./features/channel-created.js";
+import { pickCommand, pickInteraction } from "./utils/privacy.js";
 import { ephemeral, ok } from "./utils/slack.js";
 import { verifySlack } from "./utils/verify.js";
 
@@ -103,15 +104,17 @@ export default {
     const form = new URLSearchParams(rawBody);
     const command = form.get("command");
 
+    // 投稿者情報は各機能へ渡す前に破棄する
     if (command) {
       const handler = commandHandlers.get(command);
       return handler
-        ? handler(form, env, ctx)
+        ? handler(pickCommand(form), env, ctx)
         : ephemeral("未対応のコマンドです。");
     }
 
-    const payload = parsePayload(form.get("payload"));
-    if (!payload) return badRequest();
+    const received = parsePayload(form.get("payload"));
+    if (!received) return badRequest();
+    const payload = pickInteraction(received);
 
     if (payload.type === "block_actions") {
       const handler = actionHandlers.get(

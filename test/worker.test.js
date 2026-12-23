@@ -14,10 +14,12 @@ const NOTIFY_ENV = { ...ENV, CHANNEL_CREATED_NOTIFY_ID: "CNOTIFY" };
 
 const originalFetch = globalThis.fetch;
 const originalWarn = console.warn;
+const originalTimeout = AbortSignal.timeout;
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
   console.warn = originalWarn;
+  AbortSignal.timeout = originalTimeout;
 });
 
 function createContext() {
@@ -169,7 +171,8 @@ test("reply button opens the anonymous reply modal", async () => {
     trigger_id: "trigger.123",
     channel: { id: "C123ABC" },
     message: { ts: "1734865200.123456" },
-    user: { id: "U_PRIVATE_AUTHOR" },
+    user: { id: "U_PRIVATE_AUTHOR", username: "private-author" },
+    response_url: "https://hooks.slack.com/actions/button-response",
     actions: [{ action_id: "anonymous_reply" }],
   };
   const body = interactionBody(payload);
@@ -188,8 +191,10 @@ test("reply button opens the anonymous reply modal", async () => {
   assert.deepEqual(JSON.parse(args.view.private_metadata), {
     channel: "C123ABC",
     threadTs: "1734865200.123456",
+    responseUrl: payload.response_url,
   });
   assert.equal(args.view.blocks[0].element.max_length, 3000);
+  assert.doesNotMatch(calls[0].init.body, /U_PRIVATE_AUTHOR|private-author/);
 });
 
 test("modal submission posts an anonymous thread reply without another reply button", async () => {
@@ -231,6 +236,51 @@ test("modal submission posts an anonymous thread reply without another reply but
   assert.equal(post.blocks.length, 1);
   assert.equal(JSON.stringify(post).includes("anonymous_reply"), false);
   assert.equal(JSON.stringify(post).includes("U_PRIVATE_AUTHOR"), false);
+});
+
+test("failed modal replies are reported through the button's response_url, not the user ID", async () => {
+  console.warn = () => {};
+  const calls = installFetch((_call, index) =>
+    index === 0
+      ? jsonResponse({ ok: false, error: "not_in_channel" })
+      : new Response(null, { status: 200 }),
+  );
+  const ctx = createContext();
+  const payload = {
+    type: "view_submission",
+    user: { id: "U_PRIVATE_AUTHOR", username: "private-author" },
+    view: {
+      callback_id: "anonymous_reply_submit",
+      private_metadata: JSON.stringify({
+        channel: "C123ABC",
+        threadTs: "1734865200.123456",
+        responseUrl: "https://hooks.slack.com/actions/button-response",
+      }),
+      state: {
+        values: { reply_block: { reply_text: { value: "thread reply" } } },
+      },
+    },
+  };
+
+  const response = await worker.fetch(
+    slackRequest(interactionBody(payload)),
+    ENV,
+    ctx,
+  );
+  assert.equal(response.status, 200);
+  await ctx.drain();
+
+  assert.deepEqual(
+    calls.map((call) => call.url),
+    [
+      "https://slack.com/api/chat.postMessage",
+      "https://hooks.slack.com/actions/button-response",
+    ],
+  );
+  assert.match(requestBody(calls[1]).text, /エラーコード: not_in_channel/);
+  for (const call of calls) {
+    assert.doesNotMatch(call.init.body, /U_PRIVATE_AUTHOR|private-author/);
+  }
 });
 
 test("modal submission rejects invalid metadata and message text", async () => {
@@ -441,15 +491,137 @@ test("Slack API failures are handled in the background and notify the requester"
   const notification = requestBody(calls[1]);
   assert.equal(notification.response_type, "ephemeral");
   assert.equal(notification.replace_original, false);
+  assert.equal(
+    notification.text,
+    "処理に失敗しました。投稿先のチャンネルが見つかりません。非公開チャンネルの場合はチャンネルに mofmofbot を招待してください。（エラーコード: channel_not_found）",
+  );
 
+  assert.deepEqual(warnings, [
+    "Bot operation failed [channel_not_found] 投稿先のチャンネルが見つかりません。非公開チャンネルの場合はチャンネルに mofmofbot を招待してください。 (method=chat.postMessage)",
+  ]);
   const logOutput = warnings.join("\n");
   assert.equal(logOutput.includes(BOT_TOKEN), false);
   assert.equal(logOutput.includes("U_PRIVATE_AUTHOR"), false);
   assert.equal(logOutput.includes(sensitiveText), false);
+  assert.equal(notification.text.includes(sensitiveText), false);
 });
 
-test("invalid response URLs fall back to a private Slack API notification", async () => {
-  console.warn = () => {};
+test("network failures and failed failure notices are logged with their error codes", async () => {
+  const warnings = [];
+  console.warn = (...values) => warnings.push(values.join(" "));
+  const calls = installFetch((_call, index) => {
+    if (index === 0) throw new TypeError("network down for U_PRIVATE_AUTHOR");
+    return new Response(null, { status: 404 });
+  });
+  const ctx = createContext();
+  const body = commandBody({
+    text: "do not log this message",
+    response_url: "https://hooks.slack.com/actions/test-response",
+  });
+
+  const response = await worker.fetch(slackRequest(body), ENV, ctx);
+  assert.equal(response.status, 200);
+  await ctx.drain();
+
+  assert.deepEqual(
+    calls.map((call) => call.url),
+    [
+      "https://slack.com/api/chat.postMessage",
+      "https://hooks.slack.com/actions/test-response",
+    ],
+  );
+  assert.match(requestBody(calls[1]).text, /エラーコード: network_error/);
+  assert.deepEqual(warnings, [
+    "Bot operation failed [network_error] Slack に接続できませんでした。時間をおいて再度お試しください。 (method=chat.postMessage)",
+    "Failure notice failed [response_url_failed] response_url へのエラー通知の送信に失敗しました。 (status=404)",
+  ]);
+  assert.doesNotMatch(
+    warnings.join("\n"),
+    /U_PRIVATE_AUTHOR|do not log this message|test-response/,
+  );
+});
+
+// 要求されたタイムアウト時間を記録し、実際には1ミリ秒で時間切れにする
+function shortenTimeouts() {
+  const requested = [];
+  AbortSignal.timeout = (ms) => {
+    requested.push(ms);
+    return originalTimeout.call(AbortSignal, 1);
+  };
+  return requested;
+}
+
+// signal が中断されるまで応答しない Slack を再現する
+const hangUntilAborted = (signal) =>
+  new Promise((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason));
+  });
+
+test("Slack requests that never respond time out and are logged instead of being dropped", async () => {
+  const warnings = [];
+  console.warn = (...values) => warnings.push(values.join(" "));
+  const requested = shortenTimeouts();
+  const calls = installFetch((call) => hangUntilAborted(call.init.signal));
+  const ctx = createContext();
+  const body = commandBody({
+    response_url: "https://hooks.slack.com/actions/test-response",
+  });
+
+  const response = await worker.fetch(slackRequest(body), ENV, ctx);
+  assert.equal(response.status, 200);
+  await ctx.drain();
+
+  assert.deepEqual(requested, [10_000, 10_000]);
+  assert.deepEqual(
+    calls.map((call) => call.url),
+    [
+      "https://slack.com/api/chat.postMessage",
+      "https://hooks.slack.com/actions/test-response",
+    ],
+  );
+  const timeoutMessage =
+    "Slack から時間内に応答がありませんでした。処理が完了しているか確認してから、必要に応じて再度お試しください。";
+  assert.deepEqual(warnings, [
+    `Bot operation failed [timeout] ${timeoutMessage} (method=chat.postMessage)`,
+    `Failure notice failed [timeout] ${timeoutMessage}`,
+  ]);
+});
+
+test("a Slack response body that stops arriving times out and notifies the requester", async () => {
+  const warnings = [];
+  console.warn = (...values) => warnings.push(values.join(" "));
+  shortenTimeouts();
+  const calls = installFetch((call, index) => {
+    if (index > 0) return new Response(null, { status: 200 });
+
+    const { signal } = call.init;
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          signal.addEventListener("abort", () => controller.error(signal.reason));
+        },
+      }),
+      { status: 200 },
+    );
+  });
+  const ctx = createContext();
+  const body = commandBody({
+    response_url: "https://hooks.slack.com/actions/test-response",
+  });
+
+  const response = await worker.fetch(slackRequest(body), ENV, ctx);
+  assert.equal(response.status, 200);
+  await ctx.drain();
+
+  assert.equal(calls.length, 2);
+  assert.match(requestBody(calls[1]).text, /エラーコード: timeout/);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /^Bot operation failed \[timeout\] .* \(method=chat\.postMessage\)$/);
+});
+
+test("invalid response URLs are never contacted and the user ID is never used instead", async () => {
+  const warnings = [];
+  console.warn = (...values) => warnings.push(values.join(" "));
   const calls = installFetch((_call, index) => {
     if (index === 0) {
       return new Response("not-json", { status: 502 });
@@ -466,16 +638,13 @@ test("invalid response URLs fall back to a private Slack API notification", asyn
   assert.equal(response.status, 200);
   await ctx.drain();
 
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
   assert.equal(calls[0].url, "https://slack.com/api/chat.postMessage");
-  assert.equal(calls[1].url, "https://slack.com/api/chat.postEphemeral");
-  const notification = requestBody(calls[1]);
-  assert.equal(notification.channel, "C123ABC");
-  assert.equal(notification.user, "U_PRIVATE_AUTHOR");
-  assert.equal(
-    calls.some((call) => call.url === "https://example.com/not-slack"),
-    false,
-  );
+  assert.doesNotMatch(calls[0].init.body, /U_PRIVATE_AUTHOR/);
+  assert.deepEqual(warnings, [
+    "Bot operation failed [http_error] Slack API が HTTP エラーを返しました。時間をおいて再度お試しください。 (method=chat.postMessage, status=502)",
+    "Failure notice failed [invalid_response_url] response_url が Slack の URL ではないため、通知に使用しませんでした。",
+  ]);
 });
 
 async function checkImmediateAck(request, env) {
