@@ -20,6 +20,10 @@ const ERROR_MESSAGES = new Map([
     "Slack API がエラーを返しました。Bot の権限やチャンネルへの招待を確認してください。",
   ],
   ["network_error", `Slack に接続できませんでした。${RETRY_LATER}`],
+  [
+    "timeout",
+    "Slack から時間内に応答がありませんでした。処理が完了しているか確認してから、必要に応じて再度お試しください。",
+  ],
   ["http_error", `Slack API が HTTP エラーを返しました。${RETRY_LATER}`],
   ["invalid_response", "Slack API から想定外の応答を受け取りました。"],
   [

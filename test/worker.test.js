@@ -14,10 +14,12 @@ const NOTIFY_ENV = { ...ENV, CHANNEL_CREATED_NOTIFY_ID: "CNOTIFY" };
 
 const originalFetch = globalThis.fetch;
 const originalWarn = console.warn;
+const originalTimeout = AbortSignal.timeout;
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
   console.warn = originalWarn;
+  AbortSignal.timeout = originalTimeout;
 });
 
 function createContext() {
@@ -537,6 +539,84 @@ test("network failures and failed failure notices are logged with their error co
     warnings.join("\n"),
     /U_PRIVATE_AUTHOR|do not log this message|test-response/,
   );
+});
+
+// 要求されたタイムアウト時間を記録し、実際には1ミリ秒で時間切れにする
+function shortenTimeouts() {
+  const requested = [];
+  AbortSignal.timeout = (ms) => {
+    requested.push(ms);
+    return originalTimeout.call(AbortSignal, 1);
+  };
+  return requested;
+}
+
+// signal が中断されるまで応答しない Slack を再現する
+const hangUntilAborted = (signal) =>
+  new Promise((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason));
+  });
+
+test("Slack requests that never respond time out and are logged instead of being dropped", async () => {
+  const warnings = [];
+  console.warn = (...values) => warnings.push(values.join(" "));
+  const requested = shortenTimeouts();
+  const calls = installFetch((call) => hangUntilAborted(call.init.signal));
+  const ctx = createContext();
+  const body = commandBody({
+    response_url: "https://hooks.slack.com/actions/test-response",
+  });
+
+  const response = await worker.fetch(slackRequest(body), ENV, ctx);
+  assert.equal(response.status, 200);
+  await ctx.drain();
+
+  assert.deepEqual(requested, [10_000, 10_000]);
+  assert.deepEqual(
+    calls.map((call) => call.url),
+    [
+      "https://slack.com/api/chat.postMessage",
+      "https://hooks.slack.com/actions/test-response",
+    ],
+  );
+  const timeoutMessage =
+    "Slack から時間内に応答がありませんでした。処理が完了しているか確認してから、必要に応じて再度お試しください。";
+  assert.deepEqual(warnings, [
+    `Bot operation failed [timeout] ${timeoutMessage} (method=chat.postMessage)`,
+    `Failure notice failed [timeout] ${timeoutMessage}`,
+  ]);
+});
+
+test("a Slack response body that stops arriving times out and notifies the requester", async () => {
+  const warnings = [];
+  console.warn = (...values) => warnings.push(values.join(" "));
+  shortenTimeouts();
+  const calls = installFetch((call, index) => {
+    if (index > 0) return new Response(null, { status: 200 });
+
+    const { signal } = call.init;
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          signal.addEventListener("abort", () => controller.error(signal.reason));
+        },
+      }),
+      { status: 200 },
+    );
+  });
+  const ctx = createContext();
+  const body = commandBody({
+    response_url: "https://hooks.slack.com/actions/test-response",
+  });
+
+  const response = await worker.fetch(slackRequest(body), ENV, ctx);
+  assert.equal(response.status, 200);
+  await ctx.drain();
+
+  assert.equal(calls.length, 2);
+  assert.match(requestBody(calls[1]).text, /エラーコード: timeout/);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /^Bot operation failed \[timeout\] .* \(method=chat\.postMessage\)$/);
 });
 
 test("invalid response URLs are never contacted and the user ID is never used instead", async () => {
