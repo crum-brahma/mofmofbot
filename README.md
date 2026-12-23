@@ -30,6 +30,7 @@ mofmofbot/
 │   ├── anon.js        # 匿名投稿・匿名返信機能
 │   └── channel-created.js  # 公開チャンネルの作成通知
 ├── utils/
+│   ├── error.js       # エラーコードとメッセージの対応、ログ出力
 │   ├── slack.js       # Slack API、エラー通知、バックグラウンド処理
 │   └── verify.js      # Slack署名とタイムスタンプの検証
 ├── test/              # モックを使った自動テスト
@@ -107,6 +108,16 @@ Bot Token Scopes:
 4. Subscribe to bot events に [`channel_created`](https://docs.slack.dev/reference/events/channel_created/) を追加して保存し、Bot Token Scopes に `channels:read` があることを確認します。権限を追加した場合はアプリをワークスペースに再インストールします。
 
 Slack からイベントを受け取ると、Worker はすぐに応答し、通知をバックグラウンドで送信します。同じ Worker インスタンスでは直近128件のイベント ID を使って再送による重複を抑えます。別のインスタンスに届いた再送では通知が重複することがあります。送信に失敗した場合、Bot 自身は自動再試行しません。
+
+## エラーの確認
+
+バックグラウンド処理で失敗すると、Worker のログ（`npx wrangler tail` や Cloudflare ダッシュボード）に、エラーコードと対応するメッセージが出力されます。
+
+```text
+Bot operation failed [not_in_channel] mofmofbot がチャンネルに参加していません。チャンネルに mofmofbot を招待してください。 (method=chat.postMessage)
+```
+
+`/anon` などを実行した本人には、同じメッセージとエラーコードが本人だけに見えるメッセージで通知されます。ログと通知には、投稿内容、ユーザー ID、トークンを含めません。エラーコードとメッセージの対応は `utils/error.js` で管理しています。
 
 ## ローカル開発とテスト
 

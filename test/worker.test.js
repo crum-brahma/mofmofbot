@@ -441,15 +441,63 @@ test("Slack API failures are handled in the background and notify the requester"
   const notification = requestBody(calls[1]);
   assert.equal(notification.response_type, "ephemeral");
   assert.equal(notification.replace_original, false);
+  assert.equal(
+    notification.text,
+    "処理に失敗しました。投稿先のチャンネルが見つかりません。非公開チャンネルの場合はチャンネルに mofmofbot を招待してください。（エラーコード: channel_not_found）",
+  );
 
+  assert.deepEqual(warnings, [
+    "Bot operation failed [channel_not_found] 投稿先のチャンネルが見つかりません。非公開チャンネルの場合はチャンネルに mofmofbot を招待してください。 (method=chat.postMessage)",
+  ]);
   const logOutput = warnings.join("\n");
   assert.equal(logOutput.includes(BOT_TOKEN), false);
   assert.equal(logOutput.includes("U_PRIVATE_AUTHOR"), false);
   assert.equal(logOutput.includes(sensitiveText), false);
+  assert.equal(notification.text.includes(sensitiveText), false);
+});
+
+test("network failures and failed failure notices are logged with their error codes", async () => {
+  const warnings = [];
+  console.warn = (...values) => warnings.push(values.join(" "));
+  const calls = installFetch((_call, index) => {
+    if (index === 0) throw new TypeError("network down for U_PRIVATE_AUTHOR");
+    if (index === 1) return new Response(null, { status: 404 });
+    return jsonResponse({ ok: false, error: "user_not_in_channel" });
+  });
+  const ctx = createContext();
+  const body = commandBody({
+    text: "do not log this message",
+    response_url: "https://hooks.slack.com/actions/test-response",
+  });
+
+  const response = await worker.fetch(slackRequest(body), ENV, ctx);
+  assert.equal(response.status, 200);
+  await ctx.drain();
+
+  assert.deepEqual(
+    calls.map((call) => call.url),
+    [
+      "https://slack.com/api/chat.postMessage",
+      "https://hooks.slack.com/actions/test-response",
+      "https://slack.com/api/chat.postEphemeral",
+    ],
+  );
+  assert.match(requestBody(calls[1]).text, /エラーコード: network_error/);
+  assert.match(requestBody(calls[2]).text, /エラーコード: network_error/);
+  assert.deepEqual(warnings, [
+    "Bot operation failed [network_error] Slack に接続できませんでした。時間をおいて再度お試しください。 (method=chat.postMessage)",
+    "Failure notice via response_url failed [response_url_failed] response_url へのエラー通知の送信に失敗しました。 (status=404)",
+    "Failure notice failed [user_not_in_channel] 通知先のユーザーがチャンネルに参加していません。 (method=chat.postEphemeral)",
+  ]);
+  assert.doesNotMatch(
+    warnings.join("\n"),
+    /U_PRIVATE_AUTHOR|do not log this message|test-response/,
+  );
 });
 
 test("invalid response URLs fall back to a private Slack API notification", async () => {
-  console.warn = () => {};
+  const warnings = [];
+  console.warn = (...values) => warnings.push(values.join(" "));
   const calls = installFetch((_call, index) => {
     if (index === 0) {
       return new Response("not-json", { status: 502 });
@@ -472,10 +520,15 @@ test("invalid response URLs fall back to a private Slack API notification", asyn
   const notification = requestBody(calls[1]);
   assert.equal(notification.channel, "C123ABC");
   assert.equal(notification.user, "U_PRIVATE_AUTHOR");
+  assert.match(notification.text, /エラーコード: http_error/);
   assert.equal(
     calls.some((call) => call.url === "https://example.com/not-slack"),
     false,
   );
+  assert.deepEqual(warnings, [
+    "Bot operation failed [http_error] Slack API が HTTP エラーを返しました。時間をおいて再度お試しください。 (method=chat.postMessage, status=502)",
+    "Failure notice via response_url failed [invalid_response_url] response_url が Slack の URL ではないため、通知に使用しませんでした。",
+  ]);
 });
 
 async function checkImmediateAck(request, env) {
